@@ -1,0 +1,845 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Морской Бой: Магазин Косметики</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@700&display=swap" rel="stylesheet">
+    
+    <style>
+        /* --- ОБЩИЕ СТИЛИ (Тетрадь) --- */
+        :root { --ink: #0040ae; --paper: #fffdf0; --line: #add8e6; --gold: #e7c20c; }
+        body {
+            margin: 0; padding: 0; background-color: var(--paper); color: var(--ink);
+            font-family: 'Caveat', cursive, sans-serif; user-select: none; text-align: center;
+            background-image: linear-gradient(var(--line) 1px, transparent 1px), 
+                              linear-gradient(90deg, var(--line) 1px, transparent 1px);
+            background-size: 20px 20px;
+            min-height: 100vh;
+        }
+        
+        h1 { margin: 10px 0; font-size: clamp(2.5rem, 8vw, 4rem); transform: rotate(-1deg); }
+        
+        /* --- АДАПТИВНОСТЬ МЕНЮ И ЭКРАНОВ --- */
+        .screen { display: none; min-height: 100vh; flex-direction: column; align-items: center; justify-content: center; padding: 10px; box-sizing: border-box; }
+        .screen.active { display: flex; }
+
+        .btn {
+            font-family: inherit; font-size: 1.4rem; font-weight: bold;
+            background: white; color: var(--ink); border: 2px solid var(--ink);
+            padding: 8px 20px; margin: 5px; cursor: pointer;
+            border-radius: 10px 5px 15px 5px; transition: 0.1s;
+            width: 90%; max-width: 300px;
+        }
+        .btn:active { transform: scale(0.95); background: #eef; }
+        .btn.primary { background: var(--ink); color: white; }
+
+        /* --- ПОЛЯ ИГРЫ (ОСНОВНАЯ АДАПТАЦИЯ) --- */
+        .canvas-container {
+            position: relative; padding: 10px; background: white; border: 3px solid var(--ink);
+            border-radius: 5px; box-shadow: 6px 6px 0 rgba(0,0,0,0.1); margin: 10px auto;
+            max-width: 420px; 
+            /* Стиль рамки, который будет меняться */
+            border-color: var(--frame-color, var(--ink)); 
+            border-width: var(--frame-width, 3px);
+        }
+        
+        /* Косметический магазин */
+        #shop-cosmetic { max-width: 400px; width: 100%; }
+        .shop-item {
+            background: white; border: 1px solid var(--ink); padding: 10px; margin: 10px 0;
+            display: flex; justify-content: space-between; align-items: center;
+        }
+        .price { color: var(--gold); font-weight: bold; font-size: 1.5rem; }
+        .currency { display: flex; align-items: center; margin-bottom: 10px; font-size: 1.6rem; color: var(--gold); }
+        .currency span { margin-left: 5px; font-weight: bold; }
+        .item-info { text-align: left; }
+
+        .item-preview {
+            width: 40px; height: 40px; border: 3px solid black; margin-right: 10px;
+            box-sizing: border-box; display: inline-block; vertical-align: middle;
+        }
+        .active-frame { border: 3px solid green; box-shadow: 0 0 5px green; }
+
+        /* Прочие стили */
+        canvas {
+            display: block; width: 100%; height: auto;
+            aspect-ratio: 1 / 1; 
+        }
+        #battle-boards { display: flex; flex-direction: row; flex-wrap: wrap; justify-content: center; gap: 10px; width: 100%; max-width: 900px; margin-top: 10px; }
+        .board-block { width: 90%; max-width: 400px; }
+        @media (min-width: 768px) { .board-block { width: 45%; max-width: 450px; } #setupCanvas { max-width: 500px; } }
+        #msg-box { color: red; font-size: 1.5rem; min-height: 30px; }
+        .status { font-size: 1.8rem; margin: 10px 0; font-weight: bold; }
+        .hint { font-size: 1.2rem; color: #555; }
+
+    </style>
+</head>
+<body>
+
+    <div id="screen-mode" class="screen active">
+        <h1>Морской Бой</h1>
+        <div class="currency">
+            💰 Очки Победы (VP): <span id="player-vp">0</span>
+        </div>
+        <button class="btn primary" onclick="setGameMode('classic')">
+            КЛАССИКА (Без предметов)
+        </button>
+        <button class="btn primary" onclick="setGameMode('advanced')">
+            РАСШИРЕННЫЙ (Субмарины + Снаряжение)
+        </button>
+        <button class="btn" onclick="showCosmeticShop()">
+            🛍️ МАГАЗИН КОСМЕТИКИ
+        </button>
+        <p id="connection-status" class="hint" style="margin-top: 20px;">
+            Подключение к серверу...
+        </p>
+    </div>
+
+    <div id="screen-cosmetic-shop" class="screen">
+        <h1>Магазин Косметики</h1>
+        <div class="currency">
+            💰 Очки Победы (VP): <span id="cosmetic-player-vp">0</span>
+        </div>
+        
+        <div id="shop-cosmetic">
+            <div class="shop-item frame-item" data-frame="default">
+                <div class="item-info">
+                    <span class="item-preview" style="border-color: var(--ink);"></span>
+                    <strong>Базовая Рамка (Синяя)</strong>
+                    <p class="hint">Уже разблокирована.</p>
+                </div>
+                <div>
+                    <button class="btn" disabled>Одета</button>
+                </div>
+            </div>
+             <div class="shop-item frame-item" data-frame="gold">
+                <div class="item-info">
+                    <span class="item-preview" style="border-color: gold; border-width: 4px;"></span>
+                    <strong>Золотая Рамка</strong>
+                    <p class="hint">Роскошная рамка, подчеркивающая победы.</p>
+                </div>
+                <div>
+                    <span class="price" id="gold-frame-price">50 VP</span>
+                    <button class="btn" id="buy-gold-frame-btn" onclick="buyCosmetic('gold')">Купить</button>
+                </div>
+            </div>
+        </div>
+        <div id="cosmetic-msg" style="color: red; font-size: 1.2rem;"></div>
+        <button class="btn primary" onclick="showScreen('screen-mode')">ВЕРНУТЬСЯ В МЕНЮ</button>
+    </div>
+
+    <div id="screen-wait" class="screen">
+        <h1>Поиск игры...</h1>
+        <p id="wait-msg">Ожидание соперника...</p>
+    </div>
+    
+    <div id="screen-shop" class="screen">
+        <h1>Снаряжение перед боем</h1>
+        <div class="currency">
+            💰 Очки Победы (VP): <span id="shop-player-vp">0</span>
+        </div>
+        
+        <div id="shop">
+            <div class="shop-item">
+                <div>
+                    <strong>✈️ Авиаудар (3x3)</strong>
+                    <p class="hint">Позволяет сделать один выстрел 3x3.</p>
+                </div>
+                <div>
+                    <span class="price">10 VP</span>
+                    <button class="btn" id="buy-airstrike-btn" onclick="buyItem('airstrike')">Купить</button>
+                </div>
+            </div>
+        </div>
+        <div id="shop-msg" style="color: red; font-size: 1.2rem;"></div>
+        <button class="btn primary" onclick="continueToSetup()">ПЕРЕЙТИ К РАССТАНОВКЕ</button>
+    </div>
+
+    <div id="screen-setup" class="screen">
+        <h1>Расстановка Флота</h1>
+        <div id="msg-box"></div> 
+        
+        <div style="margin-bottom: 5px;">
+            <span id="ship-info" style="font-size: 1.5rem; font-weight: bold;"></span>
+        </div>
+
+        <div class="canvas-container" id="setup-container">
+            <canvas id="setupCanvas" width="400" height="400"></canvas>
+        </div>
+
+        <div style="display: flex; justify-content: center; flex-wrap: wrap;">
+            <button class="btn" onclick="rotateShip()">Повернуть (R)</button>
+            <button class="btn" onclick="resetSetup()">Сброс</button>
+            <button class="btn" onclick="autoPlace()">Авто</button>
+        </div>
+        <button id="btn-ready" class="btn primary" onclick="sendReady()" disabled>ГОТОВ К БОЮ!</button>
+        <div class="hint">ЛКМ/Касание - поставить, ПКМ - повернуть.</div>
+    </div>
+
+    <div id="screen-battle" class="screen" style="justify-content: flex-start;">
+        <h2 id="battle-status" class="status">Бой!</h2>
+        <div id="battle-controls">
+             <button id="airstrike-btn" class="btn" onclick="toggleAirstrike()" style="display: none;">
+                ✈️ Авиаудар (Осталось: <span id="plane-count">0</span>)
+            </button>
+        </div>
+
+        <div id="battle-boards">
+            <div class="board-block">
+                <div>ВРАГ</div>
+                <div class="canvas-container" id="enemy-container">
+                    <canvas id="enemyCanvas" width="400" height="400"></canvas>
+                </div>
+            </div>
+            <div class="board-block">
+                <div>ВЫ</div>
+                <div class="canvas-container" id="my-container">
+                    <canvas id="myCanvas" width="400" height="400"></canvas>
+                </div>
+            </div>
+        </div>
+        
+        <div id="screen-result" class="screen" style="display: none;">
+            <h1 id="result-text"></h1>
+            <p style="font-size: 1.5rem;">Ваши Очки Победы: <span id="final-vp">0</span></p>
+            <button class="btn primary" onclick="location.reload()">НОВЫЙ БОЙ</button>
+        </div>
+    </div>
+
+    <script>
+        const socket = io({ autoConnect: false });
+        
+        // --- КОНСТАНТЫ ---
+        const GRID_SIZE = 10;
+        const CLASSIC_SHIPS = [4, 3, 3, 2, 2, 2, 1, 1, 1, 1];
+        const ADVANCED_SHIPS = [5, 4, 3, 3, 2, 2, 1, 1]; 
+        const SUBMARINE_COUNT = 2; 
+        const AIRSTRIKE_PRICE = 10;
+        const WIN_REWARD = 20;
+
+        // КОСМЕТИКА
+        const COSMETIC_ITEMS = {
+            'gold': { price: 50, properties: { '--frame-color': 'gold', '--frame-width': '4px' } }
+        };
+        const DEFAULT_FRAME = { '--frame-color': 'var(--ink)', '--frame-width': '3px' };
+
+        // --- СОСТОЯНИЕ ---
+        let gameMode = 'classic';
+        let myId = -1;
+        let state = 'mode'; 
+        let isMyTurn = false;
+        let currentShipIndex = 0;
+        let currentSubmarineIndex = 0;
+        let isHorizontal = true;
+        
+        let playerVP = 0; 
+        let purchasedAirstrikes = 0; 
+        let usedAirstrikes = 0;      
+        
+        let ownedCosmetics = { 'default': true }; // Всегда есть базовый скин
+        let activeFrame = 'default';
+        
+        let myGrid = new Array(100).fill(0);
+        let enemyGrid = new Array(100).fill(0);
+        let totalMyHealth = 0;
+        let totalEnemyHealth = 0;
+        
+        // Canvas
+        const cvsSetup = document.getElementById('setupCanvas');
+        const ctxSetup = cvsSetup.getContext('2d');
+        const cvsMy = document.getElementById('myCanvas');
+        const ctxMy = cvsMy.getContext('2d');
+        const cvsEn = document.getElementById('enemyCanvas');
+        const ctxEn = cvsEn.getContext('2d');
+        
+        // --- ВАЛЮТА И КОСМЕТИКА ---
+        function loadVP() {
+            playerVP = parseInt(localStorage.getItem('battleshipVP') || 0);
+            
+            const savedCosmetics = localStorage.getItem('battleshipCosmetics');
+            if (savedCosmetics) {
+                ownedCosmetics = JSON.parse(savedCosmetics);
+            }
+            
+            activeFrame = localStorage.getItem('activeFrame') || 'default';
+            applyFrameStyle();
+            
+            updateVPCounter();
+        }
+
+        function saveVP() {
+            localStorage.setItem('battleshipVP', playerVP);
+            updateVPCounter();
+        }
+        
+        function saveCosmetics() {
+            localStorage.setItem('battleshipCosmetics', JSON.stringify(ownedCosmetics));
+            localStorage.setItem('activeFrame', activeFrame);
+        }
+
+        function updateVPCounter() {
+            const vpElements = document.querySelectorAll('[id$="-vp"]');
+            vpElements.forEach(el => el.innerText = playerVP);
+        }
+        
+        function applyFrameStyle() {
+            let styleProps;
+            if (activeFrame === 'default') {
+                styleProps = DEFAULT_FRAME;
+            } else if (COSMETIC_ITEMS[activeFrame]) {
+                styleProps = COSMETIC_ITEMS[activeFrame].properties;
+            } else {
+                styleProps = DEFAULT_FRAME;
+            }
+
+            const containers = [
+                document.getElementById('setup-container'),
+                document.getElementById('my-container'),
+                document.getElementById('enemy-container')
+            ];
+
+            containers.forEach(container => {
+                if (container) {
+                    for (const [prop, value] of Object.entries(styleProps)) {
+                        container.style.setProperty(prop, value);
+                    }
+                }
+            });
+            updateCosmeticShopUI();
+        }
+        
+        function updateAirstrikeButton() {
+            const btn = document.getElementById('airstrike-btn');
+            const count = purchasedAirstrikes - usedAirstrikes;
+            
+            if (count > 0) {
+                btn.style.display = 'block';
+                document.getElementById('plane-count').innerText = count;
+            } else {
+                btn.style.display = 'none';
+            }
+        }
+        
+        // --- УПРАВЛЕНИЕ ЭКРАНАМИ ---
+        
+        function showScreen(id) {
+            document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+            document.getElementById(id).classList.add('active');
+            state = id.replace('screen-', '');
+        }
+
+        function setGameMode(mode) {
+            gameMode = mode;
+            purchasedAirstrikes = 0;
+            usedAirstrikes = 0;
+            
+            if (mode === 'advanced') {
+                updateVPCounter();
+                showScreen('screen-shop');
+            } else {
+                socket.connect();
+                showScreen('screen-wait');
+            }
+        }
+        
+        function continueToSetup() {
+            socket.connect();
+            showScreen('screen-wait');
+        }
+        
+        function showCosmeticShop() {
+             updateVPCounter();
+             updateCosmeticShopUI();
+             showScreen('screen-cosmetic-shop');
+        }
+
+        // --- МАГАЗИН ПРЕДМЕТОВ (АВИАУДАР) ---
+        function buyItem(item) {
+            const msg = document.getElementById('shop-msg');
+            msg.innerText = "";
+            
+            if (item === 'airstrike') {
+                if (playerVP >= AIRSTRIKE_PRICE) {
+                    playerVP -= AIRSTRIKE_PRICE;
+                    purchasedAirstrikes += 1;
+                    saveVP();
+                    updateAirstrikeButton();
+                    msg.innerText = `Куплен 1 Авиаудар. Осталось VP: ${playerVP}`;
+                } else {
+                    msg.innerText = "Недостаточно Очков Победы!";
+                }
+            }
+        }
+        
+        // --- МАГАЗИН КОСМЕТИКИ (РАМКИ) ---
+        
+        function updateCosmeticShopUI() {
+            const shop = document.getElementById('shop-cosmetic');
+            
+            // Сброс всех кнопок и активного состояния
+            shop.querySelectorAll('.shop-item button').forEach(btn => {
+                btn.disabled = false;
+                btn.innerText = "Купить";
+                btn.onclick = (e) => buyCosmetic(e.target.closest('.frame-item').dataset.frame);
+            });
+            shop.querySelectorAll('.frame-item').forEach(item => {
+                item.classList.remove('active-frame');
+                const frameId = item.dataset.frame;
+                
+                if (ownedCosmetics[frameId]) {
+                    if (frameId === activeFrame) {
+                        item.classList.add('active-frame');
+                        item.querySelector('button').innerText = "Одета";
+                        item.querySelector('button').disabled = true;
+                    } else {
+                         item.querySelector('button').innerText = "Надеть";
+                         item.querySelector('button').onclick = () => equipCosmetic(frameId);
+                    }
+                }
+            });
+            
+            // Перерисовка цены золотой рамки
+            const goldItem = shop.querySelector('.frame-item[data-frame="gold"]');
+            if (goldItem && !ownedCosmetics['gold']) {
+                 goldItem.querySelector('.price').innerText = `${COSMETIC_ITEMS.gold.price} VP`;
+            } else if (goldItem && ownedCosmetics['gold'] && goldItem.querySelector('.price')) {
+                 goldItem.querySelector('.price').style.display = 'none';
+            }
+        }
+
+        function buyCosmetic(frameId) {
+            const msg = document.getElementById('cosmetic-msg');
+            msg.innerText = "";
+            
+            if (ownedCosmetics[frameId]) {
+                equipCosmetic(frameId);
+                return;
+            }
+            
+            const item = COSMETIC_ITEMS[frameId];
+            if (item && playerVP >= item.price) {
+                playerVP -= item.price;
+                ownedCosmetics[frameId] = true;
+                saveVP();
+                saveCosmetics();
+                msg.innerText = `Вы купили ${frameId}! Рамка надета.`;
+                equipCosmetic(frameId);
+            } else if (item) {
+                msg.innerText = "Недостаточно Очков Победы!";
+            }
+        }
+
+        function equipCosmetic(frameId) {
+            activeFrame = frameId;
+            saveCosmetics();
+            applyFrameStyle();
+            updateCosmeticShopUI();
+        }
+        
+        // --- СЕТЬ (БЕЗ ИЗМЕНЕНИЙ) ---
+        socket.on('connect', () => {
+             document.getElementById('connection-status').innerText = "Ожидание соперника...";
+             document.getElementById('wait-msg').innerText = "Ожидание соперника...";
+        });
+        
+        socket.on('init', (data) => { myId = data.id; });
+        
+        socket.on('stage_change', (data) => {
+            if (data.stage === 'setup') {
+                resetSetup();
+            } else if (data.stage === 'battle') {
+                updateAirstrikeButton();
+            }
+            showScreen('screen-' + data.stage);
+        });
+        
+        socket.on('turn_change', (data) => {
+            isMyTurn = (data.id === myId);
+            const st = document.getElementById('battle-status');
+            
+            const currentAirstrikes = purchasedAirstrikes - usedAirstrikes;
+            const inAirstrikeMode = currentAirstrikes > 0 && st.classList.contains('airstrike-active');
+
+            st.innerText = isMyTurn 
+                ? (inAirstrikeMode ? `ЦЕЛЬ АВИАУДАРА (Ост: ${currentAirstrikes})` : "ВАШ ХОД!") 
+                : "Ход противника...";
+            st.style.color = isMyTurn ? (inAirstrikeMode ? "red" : "green") : "gray";
+        });
+        
+        socket.on('receive_fire', (data) => {
+            let reply = [];
+            let hasHit = false;
+            let currentHealth = 0;
+            
+            data.indexes.forEach(idx => {
+                let res = 1; 
+                if (myGrid[idx] === 1 || myGrid[idx] === 4) { 
+                    myGrid[idx] = 3; 
+                    res = 2; 
+                    hasHit = true;
+                } else if (myGrid[idx] === 0) {
+                    myGrid[idx] = 2; 
+                }
+                reply.push({idx: idx, res: res});
+            });
+            
+            currentHealth = myGrid.filter(cell => cell === 1 || cell === 4).length;
+            
+            drawBoard(ctxMy, myGrid, true);
+            socket.emit('fire_reply', {results: reply, currentHealth: currentHealth});
+            
+            if (currentHealth === 0) {
+                 socket.emit('game_over', { winnerId: 1 - myId }); 
+            } else if (!hasHit) {
+                 socket.emit('pass_turn', {next_id: myId});
+            }
+        });
+
+        socket.on('receive_reply', (data) => {
+            let hasHit = false;
+            data.results.forEach(r => {
+                enemyGrid[r.idx] = r.res;
+                if (r.res === 2) hasHit = true;
+            });
+            totalEnemyHealth = data.currentHealth; 
+            drawBoard(ctxEn, enemyGrid, false);
+            
+            if (totalEnemyHealth === 0) {
+                socket.emit('game_over', { winnerId: myId });
+            } else if (!hasHit) {
+                isMyTurn = false;
+            }
+            
+            socket.emit('turn_change', { id: isMyTurn ? myId : 1 - myId }); 
+        });
+        
+        socket.on('game_over', (data) => {
+            let win = (data.winnerId === myId);
+            const resultText = document.getElementById('result-text');
+            
+            if (win) {
+                resultText.innerText = "ПОБЕДА! 🏆";
+                resultText.style.color = "green";
+                playerVP += WIN_REWARD;
+                saveVP();
+            } else {
+                resultText.innerText = "ПОРАЖЕНИЕ... 😢";
+                resultText.style.color = "red";
+            }
+            
+            document.getElementById('final-vp').innerText = playerVP;
+            showScreen('screen-result');
+        });
+
+        socket.on('reset', () => location.reload());
+
+        // --- РАССТАНОВКА (ЛОГИКА НЕ ИЗМЕНЕНА) ---
+        
+        function resetSetup() {
+            myGrid.fill(0);
+            currentShipIndex = 0;
+            currentSubmarineIndex = 0;
+            totalMyHealth = 0; 
+            document.getElementById('msg-box').innerText = "";
+            drawBoard(ctxSetup, myGrid, true);
+            updateSetupUI();
+        }
+
+        function updateSetupUI() {
+            const info = document.getElementById('ship-info');
+            const btn = document.getElementById('btn-ready');
+            const placementShips = (gameMode === 'advanced') ? ADVANCED_SHIPS : CLASSIC_SHIPS;
+            const placingSubs = (gameMode === 'advanced' && currentShipIndex === placementShips.length);
+            
+            const placingDone = currentShipIndex >= placementShips.length && currentSubmarineIndex >= SUBMARINE_COUNT;
+
+            if (placingDone) {
+                info.innerText = "Флот готов!";
+                info.style.color = "green";
+                btn.disabled = false;
+            } else if (placingSubs && currentSubmarineIndex < SUBMARINE_COUNT) {
+                 info.innerText = `Ставим: СУБМАРИНА (1x1) (Ост: ${SUBMARINE_COUNT - currentSubmarineIndex})`;
+                 info.style.color = "red";
+                 btn.disabled = true;
+            } else if (currentShipIndex < placementShips.length) {
+                const size = placementShips[currentShipIndex];
+                info.innerText = `Ставим: ${size}-палубный (${isHorizontal ? "Горизонтально" : "Вертикально"})`;
+                info.style.color = "#0040ae";
+                btn.disabled = true;
+            }
+        }
+        
+        function canPlace(grid, x, y, size, hor, isSub) {
+            let reason = true;
+
+            if (hor) { 
+                if (x + size > GRID_SIZE) reason = "Выход за границу (горизонтально)"; 
+            } else { 
+                if (y + size > GRID_SIZE) reason = "Выход за границу (вертикально)"; 
+            }
+            if (reason !== true) { return reason; }
+
+            for (let i = 0; i < size; i++) {
+                let cx = hor ? x + i : x;
+                let cy = hor ? y : y + i;
+
+                for (let dy = -1; dy <= 1; dy++) {
+                    for (let dx = -1; dx <= 1; dx++) {
+                        let nx = cx + dx;
+                        let ny = cy + dy;
+                        if (nx >= 0 && nx < GRID_SIZE && ny >= 0 && ny < GRID_SIZE) {
+                            let idx = ny * 10 + nx;
+                            if (grid[idx] === 1) reason = "Слишком близко к другому кораблю!";
+                            if (isSub && grid[idx] === 4) reason = "Субмарины не должны касаться!";
+                            if (!isSub && grid[idx] === 4) reason = "Корабль слишком близко к субмарине!";
+
+                            if (reason !== true) { return reason; }
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+
+        function placeUnit(x, y, size, hor, type) {
+            for (let i = 0; i < size; i++) {
+                let cx = hor ? x + i : x;
+                let cy = hor ? y : y + i;
+                myGrid[cy * 10 + cx] = type;
+                totalMyHealth++; 
+            }
+        }
+
+        cvsSetup.addEventListener('mousedown', handleSetupInput);
+        cvsSetup.addEventListener('touchstart', handleSetupInput);
+
+        function handleSetupInput(e) {
+            if (e.type === 'mousedown' && e.button !== 0) return;
+            if (e.type === 'touchstart') e.preventDefault(); 
+            
+            if (state !== 'setup') return;
+
+            const placementShips = (gameMode === 'advanced') ? ADVANCED_SHIPS : CLASSIC_SHIPS;
+            const placingDone = currentShipIndex >= placementShips.length && currentSubmarineIndex >= SUBMARINE_COUNT;
+            if (placingDone) return;
+
+            const pos = getMouseCoords(cvsSetup, e);
+            let size = 1;
+            let type = 1; 
+            let placingSubs = (gameMode === 'advanced' && currentShipIndex === placementShips.length);
+            
+            if (placingSubs) { size = 1; type = 4; } 
+            else if (currentShipIndex < placementShips.length) { size = placementShips[currentShipIndex]; type = 1; } 
+            else { return; }
+
+            const check = canPlace(myGrid, pos.x, pos.y, size, isHorizontal, placingSubs);
+
+            if (check === true) {
+                placeUnit(pos.x, pos.y, size, isHorizontal, type);
+                if (placingSubs) currentSubmarineIndex++;
+                else currentShipIndex++;
+                
+                document.getElementById('msg-box').innerText = "";
+                updateSetupUI();
+                drawSetupPreview(pos.x, pos.y);
+            } else {
+                document.getElementById('msg-box').innerText = check;
+            }
+        }
+        
+        cvsSetup.addEventListener('mousemove', e => {
+            if (state !== 'setup') return;
+            const pos = getMouseCoords(cvsSetup, e);
+            drawSetupPreview(pos.x, pos.y);
+        });
+
+        cvsSetup.addEventListener('contextmenu', e => { e.preventDefault(); rotateShip(); });
+        
+        function getMouseCoords(canvas, evt) {
+            const event = evt.touches ? evt.touches[0] : evt;
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = canvas.width / rect.width;
+            const scaleY = canvas.height / rect.height;
+            const cellX = Math.floor(((event.clientX - rect.left) * scaleX) / (canvas.width / GRID_SIZE));
+            const cellY = Math.floor(((event.clientY - rect.top) * scaleY) / (canvas.height / GRID_SIZE));
+            return { x: cellX, y: cellY };
+        }
+        
+        function rotateShip() { isHorizontal = !isHorizontal; updateSetupUI(); drawSetupPreview(); }
+        
+        function autoPlace() {
+            resetSetup();
+            const placementShips = (gameMode === 'advanced') ? ADVANCED_SHIPS : CLASSIC_SHIPS;
+            for (let size of placementShips) {
+                let placed = false;
+                let attempts = 0;
+                while (!placed && attempts < 100) {
+                    let x = Math.floor(Math.random() * 10);
+                    let y = Math.floor(Math.random() * 10);
+                    let hor = Math.random() > 0.5;
+                    if (canPlace(myGrid, x, y, size, hor, false) === true) {
+                        placeUnit(x, y, size, hor, 1);
+                        placed = true;
+                    }
+                    attempts++;
+                }
+            }
+            for(let i=0; i < (gameMode === 'advanced' ? SUBMARINE_COUNT : 0); i++){
+                let placed = false;
+                let attempts = 0;
+                 while (!placed && attempts < 100) {
+                    let x = Math.floor(Math.random() * 10);
+                    let y = Math.floor(Math.random() * 10);
+                    if (canPlace(myGrid, x, y, 1, true, true) === true) {
+                        placeUnit(x, y, 1, true, 4);
+                        placed = true;
+                    }
+                    attempts++;
+                }
+            }
+            currentShipIndex = placementShips.length;
+            currentSubmarineIndex = SUBMARINE_COUNT;
+            updateSetupUI();
+            drawBoard(ctxSetup, myGrid, true);
+        }
+
+        function sendReady() {
+            socket.emit('player_ready');
+            document.getElementById('ship-info').innerText = "Ожидание второго игрока...";
+            document.getElementById('btn-ready').style.display = 'none';
+        }
+        
+        // --- БОЕВАЯ ЛОГИКА И ОТРИСОВКА (БЕЗ ИЗМЕНЕНИЙ) ---
+        
+        function toggleAirstrike() {
+            const currentAirstrikes = purchasedAirstrikes - usedAirstrikes;
+            if (!isMyTurn || currentAirstrikes <= 0) return;
+            
+            const st = document.getElementById('battle-status');
+            st.classList.toggle('airstrike-active');
+            
+            socket.emit('turn_change', { id: myId }); 
+        }
+
+        cvsEn.addEventListener('click', handleBattleInput);
+        cvsEn.addEventListener('touchstart', handleBattleInput);
+
+        function handleBattleInput(e) {
+            if (e.type === 'touchstart') e.preventDefault(); 
+            if (!isMyTurn || state !== 'battle') return;
+            
+            const pos = getMouseCoords(cvsEn, e);
+            let shots = [];
+            
+            const st = document.getElementById('battle-status');
+            const inAirstrikeMode = st.classList.contains('airstrike-active');
+
+            if (inAirstrikeMode) {
+                if (purchasedAirstrikes - usedAirstrikes <= 0) return;
+                
+                for(let dy=-1; dy<=1; dy++) {
+                    for(let dx=-1; dx<=1; dx++) {
+                        let nx=pos.x+dx, ny=pos.y+dy;
+                        if(nx>=0 && nx<10 && ny>=0 && ny<10) shots.push(ny*10+nx);
+                    }
+                }
+                usedAirstrikes++;
+                st.classList.remove('airstrike-active'); 
+                updateAirstrikeButton();
+            } else {
+                const idx = pos.y * 10 + pos.x;
+                if (enemyGrid[idx] === 0) shots.push(idx); else return;
+            }
+
+            if (shots.length > 0) {
+                socket.emit('fire', { indexes: shots });
+                isMyTurn = false;
+            }
+        }
+        
+        function drawSetupPreview(x, y) {
+            drawBoard(ctxSetup, myGrid, true);
+            
+            const placementShips = (gameMode === 'advanced') ? ADVANCED_SHIPS : CLASSIC_SHIPS;
+            const placingDone = currentShipIndex >= placementShips.length && currentSubmarineIndex >= SUBMARINE_COUNT;
+            if (placingDone) return;
+
+            let placingSubs = (gameMode === 'advanced' && currentShipIndex === placementShips.length);
+            let size = placingSubs ? 1 : placementShips[currentShipIndex];
+            
+            const check = canPlace(myGrid, x, y, size, isHorizontal, placingSubs);
+            const cellSize = cvsSetup.width / GRID_SIZE;
+
+            ctxSetup.fillStyle = (check === true) ? "rgba(0, 200, 0, 0.5)" : "rgba(200, 0, 0, 0.5)";
+            
+            let rw = isHorizontal ? size * cellSize : cellSize;
+            let rh = isHorizontal ? cellSize : size * cellSize;
+            let dx = x * cellSize;
+            let dy = y * cellSize;
+            
+            ctxSetup.fillRect(dx, dy, rw, rh);
+            ctxSetup.strokeStyle = "black";
+            ctxSetup.strokeRect(dx, dy, rw, rh);
+        }
+
+        function drawBoard(ctx, grid, showShips) {
+            const w = ctx.canvas.width;
+            const h = ctx.canvas.height;
+            const cell = w / GRID_SIZE;
+
+            ctx.clearRect(0, 0, w, h);
+
+            ctx.beginPath(); ctx.lineWidth = 1; ctx.strokeStyle = "#add8e6";
+            for(let i=0; i<=GRID_SIZE; i++) { ctx.moveTo(i*cell, 0); ctx.lineTo(i*cell, h); ctx.moveTo(0, i*cell); ctx.lineTo(w, i*cell); }
+            ctx.stroke();
+
+            for(let i=0; i<100; i++) {
+                let cx = (i % 10) * cell;
+                let cy = Math.floor(i / 10) * cell;
+                
+                const unitType = grid[i];
+
+                if (unitType === 1 && showShips) { 
+                    ctx.fillStyle = "rgba(0, 64, 174, 0.5)";
+                    ctx.fillRect(cx+2, cy+2, cell-4, cell-4);
+                    ctx.strokeRect(cx+2, cy+2, cell-4, cell-4);
+                } else if (unitType === 4 && showShips) {
+                    ctx.fillStyle = "rgba(0, 0, 0, 0.4)";
+                    ctx.fillRect(cx+2, cy+2, cell-4, cell-4);
+                    ctx.strokeStyle = "gray";
+                    ctx.strokeRect(cx+2, cy+2, cell-4, cell-4);
+                } else if (unitType === 2) { 
+                    ctx.fillStyle = "#0040ae";
+                    ctx.beginPath(); ctx.arc(cx+cell/2, cy+cell/2, 4, 0, Math.PI*2); ctx.fill();
+                } else if (unitType === 3) { 
+                    ctx.strokeStyle = "#d00"; ctx.lineWidth = 3;
+                    ctx.beginPath();
+                    ctx.moveTo(cx+5, cy+5); ctx.lineTo(cx+cell-5, cy+cell-5);
+                    ctx.moveTo(cx+cell-5, cy+5); ctx.lineTo(cx+5, cy+cell-5);
+                    ctx.stroke();
+                }
+            }
+            
+            const st = document.getElementById('battle-status');
+            if (ctx === ctxEn && st.classList.contains('airstrike-active')) {
+                 const pos = getMouseCoords(cvsEn, { clientX: cvsEn.getBoundingClientRect().left + cvsEn.getBoundingClientRect().width/2, clientY: cvsEn.getBoundingClientRect().top + cvsEn.getBoundingClientRect().height/2 }); 
+                 ctx.strokeStyle = "red"; ctx.lineWidth = 2;
+                 for(let dy=-1; dy<=1; dy++) {
+                    for(let dx=-1; dx<=1; dx++) {
+                        let nx=pos.x+dx, ny=pos.y+dy;
+                        if(nx>=0 && nx<10 && ny>=0 && ny<10) {
+                             ctx.strokeRect(nx * cell, ny * cell, cell, cell);
+                        }
+                    }
+                 }
+            }
+        }
+        
+        // --- ИНИЦИАЛИЗАЦИЯ ---
+        loadVP();
+        cvsSetup.addEventListener('dblclick', rotateShip);
+    </script>
+</body>
+</html>
